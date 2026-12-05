@@ -132,22 +132,17 @@ def configure(*, remove=False):
         print('DEVICE-ONLY CONFIGURATION COMPLETE. Normal keyboard/mouse class filters unchanged.')
 
 
-def ensure_configured():
-    """Configure a newly discovered port on demand, using Windows UAC when needed."""
-    check_class_filters()
-    with target_devices() as (_, _, matches):
-        if len(matches) != 1:
-            raise RuntimeError('未找到微分头 C216:010B，请检查 USB 连接' if not matches else
-                               '检测到多个 C216:010B 微分头，请只连接一个')
-        if 'keyboard' in [x.lower() for x in matches[0][2]] and DRIVER.is_file():
-            return
+def run_authorized(mode):
+    """Run a narrowly scoped setup operation through the existing UAC prompt."""
     if c.windll.shell32.IsUserAnAdmin():
-        configure()
+        if mode == '--repair-channels':
+            install_channel_fix()
+        else:
+            configure()
         return
-    # Quote paths as PowerShell literals and pass one correctly quoted Windows argument string.
     exe = "'" + sys.executable.replace("'", "''") + "'"
     arguments = "'" + subprocess.list2cmdline([
-        '-X', 'utf8', str(Path(__file__).resolve()), '--configure', '--log'
+        '-X', 'utf8', str(Path(__file__).resolve()), mode, '--log'
     ]).replace("'", "''") + "'"
     command = ("$ErrorActionPreference='Stop'; $p=Start-Process -FilePath " + exe +
                " -ArgumentList " + arguments +
@@ -157,6 +152,44 @@ def ensure_configured():
     if result.returncode:
         raise RuntimeError('微分头驱动自动配置未完成（管理员确认被取消或配置失败），'
                            '请重试并允许 Windows 管理员确认；详情见 app/logs/signal-setup.log')
+
+
+def repair_channels():
+    run_authorized('--repair-channels')
+
+
+def install_channel_fix():
+    """Apply the upstream user-mode alias fix as SYSTEM, then restart only the gauge.
+
+    The boot task exits immediately after creating aliases. It never changes class
+    filters, mouse aliases, driver binaries, or Interception access permissions.
+    """
+    from app.engine.hardware.signal_channel_fix import install
+    check_class_filters()
+    with target_devices() as (_, _, matches):
+        if len(matches) != 1:
+            raise RuntimeError('Connect exactly one C216:010B micrometer before repair')
+        instance = matches[0][1]
+    if not c.windll.shell32.IsUserAnAdmin():
+        raise RuntimeError('Administrator authorization required for channel repair')
+    install()
+    result = subprocess.run(['pnputil.exe', '/restart-device', instance], capture_output=True,
+                            creationflags=0x08000000)
+    print('MICROMETER CHANNEL REPAIR RESTART RESULT', result.returncode)
+    if result.returncode:
+        raise RuntimeError('Micrometer restart failed after channel repair: %d' % result.returncode)
+
+
+def ensure_configured():
+    """Configure a newly discovered port on demand, using Windows UAC when needed."""
+    check_class_filters()
+    with target_devices() as (_, _, matches):
+        if len(matches) != 1:
+            raise RuntimeError('未找到微分头 C216:010B，请检查 USB 连接' if not matches else
+                               '检测到多个 C216:010B 微分头，请只连接一个')
+        if 'keyboard' in [x.lower() for x in matches[0][2]] and DRIVER.is_file():
+            return
+    run_authorized('--configure')
     with target_devices() as (_, _, matches):
         if len(matches) != 1 or 'keyboard' not in [x.lower() for x in matches[0][2]]:
             raise RuntimeError('微分头驱动配置后未就绪，请重新插拔微分头后重试')
@@ -167,12 +200,17 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--configure', action='store_true')
     mode.add_argument('--remove', action='store_true')
+    mode.add_argument('--repair-channels', action='store_true')
     p.add_argument('--log', action='store_true')
     args = p.parse_args()
     if args.log:
         ROOT.mkdir(parents=True, exist_ok=True)
         sys.stdout = sys.stderr = (ROOT / 'signal-setup.log').open('w', encoding='utf-8', buffering=1)
-    if args.configure or args.remove:
+    if args.repair_channels:
+        # Direct script execution must use the same package imports as the GUI.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+        install_channel_fix()
+    elif args.configure or args.remove:
         configure(remove=args.remove)
     else:
         check_class_filters()

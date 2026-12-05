@@ -41,8 +41,26 @@ class Device:
         return count.value
 
     def open(self):
-        from app.engine.hardware.signal_setup import ensure_configured
+        from app.engine.hardware.signal_setup import ensure_configured, repair_channels
         ensure_configured()
+        try:
+            self._open_channel()
+        except UnboundChannels:
+            # All probe handles are closed before restarting the target device.
+            repair_channels()
+            import time
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    self._open_channel()
+                    return
+                except ChannelsUnavailable:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError('微分头通道修复后仍未就绪，请检查 USB 连接，'
+                                           '详情见 app/logs/signal-setup.log') from None
+                    time.sleep(.2)
+
+    def _open_channel(self):
         matches = []
         inactive_channels = 0
         try:
@@ -71,9 +89,9 @@ class Device:
                     self.handle = None
             if len(matches) != 1:
                 if not matches and inactive_channels:
-                    raise RuntimeError('微分头驱动已挂载，但没有建立可用的输入通道。'
-                                       '请重启 Windows 后再次开始信号读取；'
-                                       '仅重插 USB 或重启程序不能重置当前驱动状态。')
+                    raise UnboundChannels('微分头驱动已挂载，但输入通道未绑定')
+                if not matches:
+                    raise ChannelsUnavailable('未找到微分头输入通道，请停止其他采集程序后重试')
                 raise RuntimeError('微分头驱动通道不可用（找到 %d 个）。请停止其他采集程序后重试；'
                                    '若刚完成驱动配置，请重新插拔微分头。' % len(matches))
             self.handle, self.hardware_id = matches.pop()
@@ -118,3 +136,11 @@ class Device:
             finally:
                 if event:
                     self.k.CloseHandle(event)
+
+
+class ChannelsUnavailable(RuntimeError):
+    """No usable channel, including a device still being enumerated."""
+
+
+class UnboundChannels(ChannelsUnavailable):
+    """The old driver's KeyboardClass index has exceeded its ten slots."""

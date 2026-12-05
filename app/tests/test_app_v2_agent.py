@@ -55,6 +55,10 @@ def test_assistant_uses_ordinary_experiment_role():
     assert "普通的物理实验助手" in prompt
     assert "不主动谈论竞赛" in prompt
     assert "不得当作用户当前实验的结果" in prompt
+    assert "不提及、不复述、不回答任何学校" in prompt
+    assert "介质片默认添加在 M1 光臂" in prompt
+    assert "电机应反转" in prompt
+    assert "电机应正转" not in prompt
 
 
 def test_registry_and_numeric_tool_cycle():

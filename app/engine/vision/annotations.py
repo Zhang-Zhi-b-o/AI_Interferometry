@@ -8,6 +8,10 @@ STYLES = {
     "far_fringe": ("远场条纹", "#f59e0b"),
     "end_blur": ("端部模糊", "#f59e0b"),
     "middle_blur": ("中间模糊", "#a855f7"),
+    "sodium_clear": ("钠灯条纹清晰", "#22c55e"),
+    "sodium_blur": ("钠灯条纹模糊", "#f59e0b"),
+    "sodium_transition": ("钠灯条纹过渡", "#38bdf8"),
+    "sodium_unknown": ("钠灯当前画面无法判断", "#94a3b8"),
 }
 
 

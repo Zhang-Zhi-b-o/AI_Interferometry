@@ -33,6 +33,40 @@ GUIDE_DIR = ROOT / "knowledge" / "guides"
 #: 单片少于这么多字符视为图片页，直接跳过。
 MIN_PAGE_CHARS = 60
 
+#: 学校相关内容屏蔽词：命中任一项的文本块整体丢弃，
+#: 保证检索语料不含任何学校、院校、课程与指导教师信息，助手回答与报告引用也不会出现。
+SCHOOL_BLOCKLIST = (
+    # 校名与简称（含各高校通名）
+    "哈工大", "工大", "大学", "学院", "学校", "校区", "校园", "高校", "师范",
+    # 课程、教学与人员背景
+    "课程", "慕课", "教学", "教师", "老师", "导师", "学号", "教务",
+    "作者简介", "通信作者", "毕业设计", "毕业论文",
+    # 英文院校署名与院校邮箱域（区分大小写，避免误伤 white 等词）
+    "University", "university", "School of", "school of", "College", "college",
+    "Institute", "institute", ".edu",
+)
+#: 大写缩写按单词边界匹配，避免把 white 里的 hit 误判成 HIT。
+SCHOOL_ACRONYM = re.compile(r"\bHIT\b")
+
+
+def school_text(chunk: dict) -> str:
+    return " ".join((chunk.get("section", ""), chunk.get("title", ""), chunk.get("text", "")))
+
+
+def has_school_content(text: str) -> bool:
+    """检测学校相关内容；中文按去空白匹配，英文缩写按单词边界匹配。"""
+    if not text:
+        return False
+    compact = re.sub(r"\s+", "", text)
+    if any(word in compact for word in SCHOOL_BLOCKLIST):
+        return True
+    return bool(SCHOOL_ACRONYM.search(text))
+
+
+def school_free(chunks: list[dict]) -> list[dict]:
+    """丢弃任何涉及学校信息的文本块。"""
+    return [chunk for chunk in chunks if not has_school_content(school_text(chunk))]
+
 HEADING = re.compile(
     r"^(?:第[一二三四五六七八九十]+[章节]|[一二三四五六七八九十]+[、．.]|\d+(?:\.\d+)*[、．.\s]\s*\S"
     r"|摘\s*要|引\s*言|前\s*言|结\s*论|参考文献|致\s*谢|实验原理|实验方法|结果与?分析|误差分析)")
@@ -103,6 +137,7 @@ def load_pdf(path: Path, kind: str, doc_id: str) -> tuple[list[dict], dict]:
                 "source": doc_id, "title": path.stem, "kind": kind,
                 "page": number + 1, "section": section, "text": part,
             })
+    chunks = school_free(chunks)
     stats["chunks"] = len(chunks)
     doc.close()
     return chunks, stats
@@ -111,11 +146,11 @@ def load_pdf(path: Path, kind: str, doc_id: str) -> tuple[list[dict], dict]:
 def load_markdown(path: Path, kind: str, doc_id: str) -> tuple[list[dict], dict]:
     raw = clean(path.read_text(encoding="utf-8"))
     raw = re.sub(r"^---\n.*?\n---\n", "", raw, flags=re.S)  # 去掉 front matter
-    chunks = [
+    chunks = school_free([
         {"id": f"{doc_id}-p001-{index + 1:02d}", "source": doc_id,
          "title": path.stem, "kind": kind, "page": 1, "section": "", "text": part}
         for index, part in enumerate(split_page(raw))
-    ]
+    ])
     return chunks, {"id": doc_id, "path": str(path.relative_to(ROOT)), "kind": kind,
                     "pages": 1, "text_pages": 1, "chunks": len(chunks)}
 
@@ -154,15 +189,30 @@ def build() -> dict:
     }
 
 
+def _newest_source_mtime() -> float:
+    """全部语料源文件的最新修改时间，用于判断缓存是否过期。"""
+    latest = 0.0
+    paths = [ROOT / relative for _, relative in SOURCES]
+    for directory in (KB_DIR, GUIDE_DIR):
+        if directory.is_dir():
+            paths.extend(directory.glob("*.md"))
+    for path in paths:
+        try:
+            latest = max(latest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return latest
+
+
 def load_or_build(path: Path | None = None) -> dict:
-    """读取已有索引；缺失时现场构建（约 1–2 秒），并写回缓存。"""
+    """读取已有索引；缺失或源文件比缓存新时现场构建，并写回缓存。"""
     import json
 
     target = Path(path or INDEX_PATH)
     if target.is_file():
         try:
             data = json.loads(target.read_text(encoding="utf-8"))
-            if data.get("chunks"):
+            if data.get("chunks") and target.stat().st_mtime >= _newest_source_mtime():
                 return data
         except Exception:  # 缓存坏了就重建，不报错给用户
             pass

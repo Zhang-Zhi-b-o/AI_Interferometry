@@ -210,7 +210,12 @@ class MotorController:
             else:
                 if not self.speed_up():
                     return False
-        return False
+        # 运行中控制器的状态回包可能持续不更新（最高档 5kHz 脉冲时尤其明显）。
+        # “未收敛”不等于串口故障：改用盲调归档兜底；只有写入真正失败才返回
+        # False，避免上层把一次调速失败误判成断开连接。
+        logger.warning("调速至 %s 档连续 %s 次未获状态确认，改用盲调归档",
+                       target_speed, max_attempts)
+        return self._set_speed_from_slowest(target_speed)
 
     def _set_speed_from_slowest(self, target_speed: int) -> bool:
         """不依赖状态反馈，从最慢档位安全归档后设置目标档位。"""

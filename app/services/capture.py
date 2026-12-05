@@ -14,6 +14,7 @@ class CameraService:
         self._running = threading.Event()
         self._lock = threading.RLock()
         self._frame = self._raw_frame = None
+        self._analysis_frame = None
         self._frame_at = self._fps = 0.0
         self._epoch = 0
         self._transform_epoch = 0
@@ -39,6 +40,11 @@ class CameraService:
         with self._lock:
             return (None if self._frame is None else self._frame.copy(), self._frame_at)
 
+    def latest_analysis_sample(self):
+        """Unenhanced pixels in the displayed rotation/ROI coordinate system."""
+        with self._lock:
+            return (None if self._analysis_frame is None else self._analysis_frame.copy(), self._frame_at)
+
     def latest_frame(self):
         return self.latest_sample()[0]
 
@@ -60,6 +66,7 @@ class CameraService:
             self.rotation = angle
             self._transform_epoch += 1
             self._frame = self._raw_frame = None
+            self._analysis_frame = None
             self._frame_at = 0.0
 
     def configure_motion_clarity(self, *, exposure, gain, enabled):
@@ -147,6 +154,7 @@ class CameraService:
             camera, self._camera = self._camera, None
             thread, self._thread = self._thread, None
             self._frame = self._raw_frame = None
+            self._analysis_frame = None
             self._frame_at = self._fps = 0.0
         if thread is not None and thread is not threading.current_thread():
             thread.join(0.3)
@@ -160,6 +168,9 @@ class CameraService:
             if frame is None or at <= last_at:
                 time.sleep(0.005)
                 continue
+            analysis, analysis_at = camera.latest_analysis_sample() if hasattr(camera, "latest_analysis_sample") else (frame, at)
+            if analysis is None or analysis_at != at:
+                continue  # no mixing analysis pixels with a different frame timestamp
             last_at = at
             with self._lock:
                 angle = self.rotation
@@ -168,6 +179,7 @@ class CameraService:
                 from app.engine.vision.angle import rotate_expand
 
                 corrected = rotate_expand(frame, angle)
+                analysis = rotate_expand(analysis, angle)
             else:
                 corrected = frame
             with self._lock:
@@ -176,6 +188,7 @@ class CameraService:
                 if transform_epoch != self._transform_epoch:
                     continue
                 self._raw_frame, self._frame, self._frame_at = frame, corrected, at
+                self._analysis_frame = analysis
             counted += 1
             now = time.monotonic()
             if now - report_at >= 1:

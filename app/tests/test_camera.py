@@ -32,6 +32,29 @@ class _FakeCapture:
 
 
 class CameraManagerTests(unittest.TestCase):
+    def test_analysis_sample_excludes_software_enhancement(self):
+        capture = _FakeCapture()
+        with patch.object(CameraManager, "_open_device", return_value=(capture, "fake")):
+            camera = CameraManager(index=1, resolution=(12, 8), fps=30)
+            camera._update_clarity_assist = lambda *args: setattr(camera, '_clarity_applied', True)
+            camera._motion_enhancer.apply = lambda frame, **kwargs: np.full_like(frame, 240)
+            try:
+                self.assertTrue(camera.start())
+                deadline = time.monotonic()+.5
+                while time.monotonic() < deadline:
+                    enhanced, at = camera.latest_sample()
+                    original, original_at = camera.latest_analysis_sample()
+                    if at == original_at and np.all(enhanced == 240):
+                        self.assertTrue(np.all(original < 240))
+                        original[:] = 255
+                        self.assertTrue(np.all(camera.latest_analysis_sample()[0] < 240))
+                        break
+                    time.sleep(.005)
+                else:
+                    self.fail('No enhanced/analysis frame pair received')
+            finally:
+                camera.stop()
+
     def test_registry_prevents_duplicate_ownership_and_scan(self):
         registry = CameraRegistry()
         self.assertTrue(registry.acquire(1, "main"))

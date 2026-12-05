@@ -197,6 +197,10 @@ class CenterControlStateMachine:
         self._sd_zero_box_confirmed = False
         self._sd_box_stable_frames = 0
         self._sd_locked_fail_count = 0
+        self.evidence_latch = 0
+        self._current_now = 0.0
+        self.last_gear_change_at = float("-inf")
+        self.gear_change_min_interval = 0.0
 
     def start(self, now: float) -> CenterControlDecision:
         self.enabled = True
@@ -234,6 +238,8 @@ class CenterControlStateMachine:
         self._sd_zero_box_confirmed = False
         self._sd_box_stable_frames = 0
         self._sd_locked_fail_count = 0
+        self.evidence_latch = 0
+        self.last_gear_change_at = float("-inf")
         return CenterControlDecision(
             state="searching", message="正在搜索中心条纹")
 
@@ -281,8 +287,7 @@ class CenterControlStateMachine:
     ) -> CenterControlDecision:
         if not self.enabled:
             return CenterControlDecision()
-        if not connected:
-            return self.stop("串口失联")
+        # 串口暂断（MotionService 自动重连中）不再终止搜索，恢复后命令继续下发。
 
         max_run_s = max(1.0, float(safety.get("max_run_seconds", 60)))
         if float(now) - self.started_at > max_run_s:
@@ -365,6 +370,12 @@ class CenterControlStateMachine:
             search_gear, self._gear(params.get("blur_safe_gear", 10)))
         blur_recovery_clear_frames = max(
             1, min(60, int(params.get("blur_recovery_clear_frames", 5))))
+        blur_evidence_hold_frames = max(
+            1, min(120, int(params.get("blur_evidence_hold_frames", 15))))
+        gear_change_min_interval = max(
+            0.0, float(params.get("gear_change_min_interval", 2.0)))
+        self.gear_change_min_interval = gear_change_min_interval
+        self._current_now = float(now)
         stop_detect_move_s = max(
             0.05, float(params.get("stop_detect_move_seconds", 0.6)))
         stop_detect_settle_s = max(
@@ -428,8 +439,14 @@ class CenterControlStateMachine:
             or ((valid_center or valid_guide) and not scene_has_fringe)
         )
         has_no_evidence = not (valid_center or valid_guide or scene_has_fringe)
+        # 只有近期真正看到过条纹证据之后的“丢失”才算运动模糊；空场搜索
+        # （从未见过证据）不算模糊、不触发降档，否则快档永远起不来。
+        if has_clear_evidence:
+            self.evidence_latch = blur_evidence_hold_frames
+        elif self.evidence_latch > 0:
+            self.evidence_latch -= 1
         self._update_blur_state(
-            blurred=blur_risk or has_no_evidence,
+            blurred=blur_risk or (has_no_evidence and self.evidence_latch > 0),
             clear=has_clear_evidence,
             slowdown_frames=blur_slowdown_frames,
             recovery_frames=blur_recovery_clear_frames,
@@ -1598,8 +1615,13 @@ class CenterControlStateMachine:
             commands.append(("stop", None))
             self.direction = "stopped"
         if gear is not None and gear != self.gear:
-            commands.append(("set_speed", gear))
-            self.gear = gear
+            # 换档去抖：串口调速是一条“查状态-加减档-验证”的多轮对话，
+            # 连发会刷爆串口；距上次换档过近时保持当前档位，下一帧再试。
+            if (self._current_now - self.last_gear_change_at
+                    >= self.gear_change_min_interval):
+                commands.append(("set_speed", gear))
+                self.gear = gear
+                self.last_gear_change_at = self._current_now
         if self.direction != direction:
             commands.append((f"start_{direction}", None))
             self.direction = direction

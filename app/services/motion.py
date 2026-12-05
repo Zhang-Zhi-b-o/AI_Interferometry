@@ -220,20 +220,56 @@ class MotionService:
                     _logger.info('电机串口指令已写入: command=%s port=%s', name,
                                  getattr(controller, 'port', 'unknown'))
                 except Exception as exc:
+                    recovered = False
+                    if running.is_set():
+                        with self.control_lock:
+                            still_current = self._controller is controller
+                        if still_current and hasattr(controller, "reconnect"):
+                            try:
+                                recovered = bool(controller.reconnect())
+                            except Exception:
+                                recovered = False
+                    if recovered:
+                        # CH340 类 USB 转串口在电机转动中可能瞬时掉线，
+                        # 重开串口即恢复；本次指令作废，闭环按最新决策重发。
+                        self._status(f"电机命令 {name} 时串口异常，已自动重连：{exc}")
+                        continue
+                    # 立即重连失败：标记暂断并进入自愈循环，直到串口恢复、
+                    # 连接被替换或用户主动断开；不再永久放弃连接。
                     with self.control_lock:
                         if self._controller is controller:
                             self.connected = False
-                            self._epoch += 1
                             self.direction = "stopped"
-                        running.clear()
+                    self._status(f"电机命令 {name} 失败，开始自动重连：{exc}")
+                    if self._heal(controller, running):
+                        continue
+                    return
+
+    def _heal(self, controller, running) -> bool:
+        """自动重连循环：直到串口恢复、连接被替换或服务被断开才返回。"""
+        if not hasattr(controller, "reconnect"):
+            return False
+        while running.is_set():
+            if self._io_lock.acquire(timeout=3.0):
+                try:
+                    with self.control_lock:
+                        if self._controller is not controller or not running.is_set():
+                            return False
                     try:
-                        if hasattr(controller, "try_stop_on_close"):
-                            controller.try_stop_on_close()
-                        else:
-                            controller.stop()
+                        if controller.reconnect():
+                            with self.control_lock:
+                                if self._controller is controller and running.is_set():
+                                    self.connected = True
+                                    self._status(f"电机串口已自动重连: "
+                                                 f"{getattr(controller, 'port', '未知')}")
+                                    return True
+                            return False
                     except Exception:
                         pass
-                    self._status(f"电机命令 {name} 失败，连接已标记失效：{exc}")
+                finally:
+                    self._io_lock.release()
+            running.wait(2.0)
+        return False
 
     def _status(self, text: str) -> None:
         _logger.info('%s', text)

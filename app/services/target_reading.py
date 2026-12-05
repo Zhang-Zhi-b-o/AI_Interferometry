@@ -31,7 +31,7 @@ class TargetReadingService:
             return self._start(**kwargs)
 
     def _start(self, *, target_mm: float, tolerance_mm: float = 0.001,
-              gear: int = 10, tick_ms: int = 250, max_seconds: float = 120.0,
+              gear: int = 10, tick_ms: int = 250, max_seconds: float = 900.0,
               invert: bool = False) -> tuple[bool, str]:
         if self.running:
             return False, "目标读数已在运行"

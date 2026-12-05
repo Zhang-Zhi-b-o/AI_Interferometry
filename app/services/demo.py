@@ -33,7 +33,9 @@ class DemoRig:
             now = time.monotonic()
             direction = {"forward": 1, "reverse": -1}.get(self.motion.direction, 0)
             if self.motion.connected:
-                self.reading_mm += direction * 0.006 * (11 - self.motion.gear) * (now - self._at)
+                # Keep the synthetic fringe trackable between the default search samples.
+                speed_mm_s = 0.006 + 0.00075 * (10 - self.motion.gear)
+                self.reading_mm += direction * speed_mm_s * (now - self._at)
                 self.reading_mm = float(np.clip(self.reading_mm, 0.9, 1.1))
             self._at = now
             center = self.width / 2 + (self.reading_mm - 1.0) * 8000

@@ -97,38 +97,57 @@ def test_stop_during_inference_never_restarts_and_blocks_new_run():
     assert motion.commands and all(c == ("stop",) for c in motion.commands)
 
 
-def test_watchdog_stops_when_frames_stale_during_inference():
+def test_ready_problem_no_longer_stops_search():
+    """识别就绪问题（相机/模型临时异常）出现在运行中时不再终止寻中。"""
     motion = Motion()
-    entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
-    stale = threading.Event()
+    entered, release = threading.Event(), threading.Event()
+    state = {"problem": ""}
 
     def observe(frame):
         entered.set()
-        release.wait(2)
+        assert release.wait(2)
         return {"center_x": None, "confidence": 0.0}
 
-    service = make_search(motion, observe,
-                          ready=lambda: "画面过期" if stale.is_set() else "",
-                          on_update=lambda p: stopped.set() if p.get("reason") == "画面过期" else None)
+    service = make_search(motion, observe, ready=lambda: state["problem"])
     assert service.start()[0]
     assert entered.wait(2)
-    stale.set()
-    assert stopped.wait(1)
+    state["problem"] = "画面过期"
+    time.sleep(0.4)
+    assert service.active  # 运行中出现 ready 问题仍保持运行
     release.set()
+    service.stop("手动停止")
     service._thread.join(2)
-    assert all(c == ("stop",) for c in motion.commands)
+    assert not service.active
+    assert motion.commands[-1] == ("stop",)
 
 
-def test_stale_inference_input_rejected_even_when_camera_is_fresh():
+def test_stale_frame_timestamp_no_longer_stops_search():
+    """帧时间戳过期不再终止寻中，等待新画面期间保持运行。"""
     motion = Motion()
     service = SearchService(
         frame_provider=lambda: (FRAME, time.monotonic() - 2),
         motion=motion, observe=lambda frame: {"center_x": None, "confidence": 0},
         ready=lambda: "")
     assert service.start()[0]
+    time.sleep(0.4)
+    assert service.active
+    service.stop("手动停止")
     service._thread.join(2)
     assert not service.active
-    assert motion.commands and all(c == ("stop",) for c in motion.commands)
+    assert motion.commands[-1] == ("stop",)
+
+
+def test_machine_keeps_running_when_serial_temporarily_lost():
+    """串口暂断时状态机继续决策，等待 MotionService 自动重连。"""
+    from app.engine.control.center_control import CenterControlStateMachine
+
+    machine = CenterControlStateMachine()
+    machine.start(time.monotonic())
+    decision = machine.update(center_x=None, frame_width=640, confidence=0.0,
+                              connected=False, params={}, safety={},
+                              now=time.monotonic())
+    assert decision.state != "stopped"
+    assert machine.enabled
 
 
 def test_single_search_direction_is_physical_even_with_inverted_mapping():
@@ -172,27 +191,32 @@ def test_target_stops_on_invalid_live_reading(fault):
     assert motion.commands[-1] == ("stop",)
 
 
-@pytest.mark.parametrize("failure", ["exception", "false"])
-def test_motor_command_failure_marks_disconnected(failure):
+def test_motor_command_failure_auto_heals():
+    """串口命令失败不再永久断开：自动重连失败后持续自愈，恢复即标记已连接。"""
     service = MotionService()
-    stopped = threading.Event()
+    attempts = {"n": 0}
+
+    def reconnect():
+        attempts["n"] += 1
+        return attempts["n"] >= 2  # 第一次立即重连失败，自愈循环第二次恢复
 
     def forward():
-        if failure == "exception":
-            raise OSError("串口断开")
         return False
 
-    service._controller = NS(start_forward=forward, try_stop_on_close=stopped.set,
-                             stop=lambda: pytest.fail("故障后常规 stop 不会写入串口"))
+    service._controller = NS(start_forward=forward, reconnect=reconnect, port="COM6")
     service.connected = True
     service._running.set()
     service.forward()
     worker = threading.Thread(target=service._worker)
     worker.start()
-    worker.join(1)
+    deadline = time.time() + 3
+    while time.time() < deadline and not service.connected:
+        time.sleep(0.05)
+    assert service.connected          # 自愈成功，连接恢复
+    assert attempts["n"] >= 2
+    service._running.clear()
+    worker.join(2)
     assert not worker.is_alive()
-    assert not service.connected
-    assert stopped.is_set()
 
 
 def test_held_ocr_value_keeps_its_original_timestamp():

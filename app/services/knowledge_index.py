@@ -1,7 +1,7 @@
 """本地知识检索：TF-IDF 字符 n-gram，返回带页码出处的文本块。
 
 只用已安装的 scikit-learn，不联网、不下载模型、不需要向量库。
-542 块规模下建索引约 0.3 秒，冷启动一次后常驻。
+二百多块语料建索引约 0.3 秒，冷启动一次后常驻。
 """
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ class KnowledgeIndex:
     def __init__(self, path=None, chunks: Iterable[dict] | None = None):
         data = knowledge_corpus.load_or_build(path) if chunks is None else {"chunks": list(chunks)}
         sources = {item["id"]: item for item in data.get("documents", [])}
+        # 学校相关内容双重过滤：旧缓存或外部注入的块在这里再拦一道。
         self.chunks: list[dict] = [
             {**item, "path": sources.get(item.get("source"), {}).get("path", item.get("path", ""))}
             for item in data["chunks"]
-            if not re.search(r"(?:\.\s*){8,}", item.get("text", ""))]
+            if not knowledge_corpus.has_school_content(knowledge_corpus.school_text(item))
+            and not re.search(r"(?:\.\s*){8,}", item.get("text", ""))]
         self.built_at = data.get("built_at", "")
         self._vectorizer = None
         self._matrix = None
@@ -38,7 +40,7 @@ class KnowledgeIndex:
         documents = [self._document_text(chunk) for chunk in self.chunks]
         self._vectorizer = TfidfVectorizer(
             analyzer="char_wb", ngram_range=(2, 3), sublinear_tf=True,
-            min_df=2, max_features=30000)
+            min_df=1, max_features=30000)
         self._matrix = self._vectorizer.fit_transform(documents)
 
     @staticmethod

@@ -25,11 +25,16 @@ def main():
     assert not (ROOT / "config" / "secrets.yaml").exists(), "Release must not contain credentials"
     assert not torch.cuda.is_available(), "Portable release must use CPU PyTorch"
     image = np.zeros((240, 320, 3), dtype=np.uint8)
-    for path in (ROOT / "models/releases/yolov8n_full2954_20261027.pt", ROOT / "models/sodium/best.pt"):
+    for path in (ROOT / "models/releases/yolov8n_full2954_20261027.pt",):
         model = YOLO(str(path))
         model.predict(image, imgsz=320, device="cpu", verbose=False)
         print("MODEL OK", path.name, flush=True)
     MicrometerOCR().load()
+    from app.engine.vision.sodium_visibility import SodiumVisibility
+    stripes = np.full((60, 180, 3), 100, np.uint8)
+    stripes[:] = np.rint(100+30*np.cos(2*np.pi*np.arange(180)/9))[None, :, None]
+    assert SodiumVisibility().detect(stripes, roi=(0, 0, 180, 60), at=0)["observed"] == "clear"
+    print("SODIUM PROGRAM ANALYSIS OK (no model)", flush=True)
     print("OCR MODEL OK", flush=True)
     index = default_index()
     assert index.search("白光干涉条纹如何调节", top_k=1)

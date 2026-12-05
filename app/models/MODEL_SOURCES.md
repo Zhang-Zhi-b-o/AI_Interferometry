@@ -25,7 +25,7 @@ YOLOv8n 初始化；600 张模型来自 `training600_20261027/runs/yolov8n_human
 
 - 文件：`models/current/best.pt`
 - 版本名：`yolov8n_all_human_confirmed`
-- 来源：`D:\Files\Work\光电\AI_Interferometry_prepare\make_dataset_new\combined_human_model_training\runs\yolov8n_all_human_confirmed\weights\best.pt`
+- 来源：`make_dataset_new\combined_human_model_training\runs\yolov8n_all_human_confirmed\weights\best.pt`
 - 数据：合并后的全部人工确认双类别数据，`0=zero_order`、`1=near_fringe`
 - 训练：YOLOv8n，`imgsz=640`、`batch=16`、最多 120 轮、`patience=18`
 - 最佳轮次：110
@@ -36,7 +36,7 @@ YOLOv8n 初始化；600 张模型来自 `training600_20261027/runs/yolov8n_human
 
 - 文件：`models/history/pre_annotation_yolov8n_pool_after_1240_best.pt`
 - 版本名：`pre_annotation_yolov8n_pool_after_1240_best`
-- 来源：`D:\Files\Work\光电\AI_Interferometry_prepare\make_dataset_new\pre_annotation_model_training\pre_annotation_yolov8n_pool_after_1240_best.pt`
+- 来源：`make_dataset_new\pre_annotation_model_training\pre_annotation_yolov8n_pool_after_1240_best.pt`
 - 数据：`dataset/pre_annotation` 训练池，约 646 张图，其中 50 张背景图
 - 训练：YOLOv8n，`imgsz=640`、`batch=8`，最佳轮次 28
 - 验证：Precision 0.850、Recall 0.748、mAP50 0.895、mAP50-95 0.660

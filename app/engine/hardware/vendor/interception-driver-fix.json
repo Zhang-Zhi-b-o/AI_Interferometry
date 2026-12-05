@@ -1,0 +1,6 @@
+{
+  "project": "https://github.com/hygorostrowskij/interception-driver-fix",
+  "version": "v0.5.2",
+  "source": "src/core.hpp::create_symlink, real_main",
+  "adaptation": "PowerShell/C# port of keyboard aliases only; no device ACL changes or mouse aliases"
+}

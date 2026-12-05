@@ -13,7 +13,10 @@ if exist "..\runtime\python.exe" (
   )
   exit /b 0
 )
-if exist ".venv\Scripts\python.exe" goto run
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" -c "from importlib.metadata import version; version('ai-interferometry-workbench')" >nul 2>&1
+  if not errorlevel 1 goto run
+)
 call setup.bat
 if errorlevel 1 exit /b 1
 :run

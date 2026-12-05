@@ -86,9 +86,9 @@ auto_center:
   invert_direction: false     # 是否反转电机物理方向映射
   auto_learn_direction: true  # 稳定发现中心后自动学习居中方向
   show_center_line: true      # 是否在第一相机画面显示中心参考线
-  search_gear: 9              # 搜索档位；1 最快，10 最慢
-  fast_gear: 9                # 闭环快速接近中心的档位
-  slow_gear: 10               # 接近中心时的慢速档位
+  search_gear: 1              # 搜索档位；1 最快，10 最慢
+  fast_gear: 1                # 闭环快速接近中心的档位
+  slow_gear: 9               # 接近中心时的慢速档位
   slow_zone_px: 160           # 距中心多少像素时减速
   tolerance_px: 15            # 中心位置允许误差，单位：像素
   stable_frames: 5            # 位于容差内多少帧才完成

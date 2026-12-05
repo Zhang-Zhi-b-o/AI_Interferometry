@@ -22,7 +22,9 @@ EXCLUDED = {".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "build", "di
 
 def copy_source(source, destination):
     def ignore(directory, names):
-        return [name for name in names if name in EXCLUDED or name.endswith((".egg-info", ".pyc", ".pyo", ".tmp"))
+        return [name for name in names if name in EXCLUDED
+                or (Path(directory) == source / "knowledge" / "papers" and name.lower().endswith(".pdf"))
+                or name.endswith((".egg-info", ".pyc", ".pyo", ".tmp"))
                 or name.startswith(".env") and name != ".env.example"]
     shutil.copytree(source, destination, ignore=ignore)
 

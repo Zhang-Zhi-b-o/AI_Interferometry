@@ -42,6 +42,7 @@ class CameraManager:
         self._lock = threading.RLock()
         self._frame_lock = threading.Lock()
         self._latest_frame: np.ndarray | None = None
+        self._latest_analysis_frame: np.ndarray | None = None
         self._latest_frame_at = 0.0
         self._capture_stop = threading.Event()
         self._open_done = threading.Event()
@@ -178,6 +179,7 @@ class CameraManager:
                 return
             with self._frame_lock:
                 self._latest_frame = first_frame
+                self._latest_analysis_frame = first_frame
                 self._latest_frame_at = time.monotonic()
             with self._lock:
                 if self._capture_stop.is_set():
@@ -197,6 +199,7 @@ class CameraManager:
                     time.sleep(0.01)
                     continue
                 captured_at = time.monotonic()
+                analysis_frame = frame
                 self._update_clarity_assist(cap, frame)
                 with self._lock:
                     enhance = self._clarity_applied
@@ -221,6 +224,7 @@ class CameraManager:
                     self._motion_enhancer.last_strength = 0.0
                 with self._frame_lock:
                     self._latest_frame = frame
+                    self._latest_analysis_frame = analysis_frame
                     self._latest_frame_at = captured_at
         except Exception as exc:
             self.last_error = str(exc)
@@ -264,6 +268,7 @@ class CameraManager:
             self._capture_thread = None
         with self._frame_lock:
             self._latest_frame = None
+            self._latest_analysis_frame = None
             self._latest_frame_at = 0.0
         logger.info("摄像头已关闭")
 
@@ -286,6 +291,12 @@ class CameraManager:
         """返回实际采集时间；重复读缓存不能延长闭环输入有效期。"""
         with self._frame_lock:
             return (None if self._latest_frame is None else self._latest_frame.copy(),
+                    self._latest_frame_at)
+
+    def latest_analysis_sample(self):
+        """Frame before software contrast/sharpening, with the same capture time."""
+        with self._frame_lock:
+            return (None if self._latest_analysis_frame is None else self._latest_analysis_frame.copy(),
                     self._latest_frame_at)
 
     def configure_motion_clarity(

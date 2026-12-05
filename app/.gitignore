@@ -17,3 +17,5 @@ data/
 secrets.yaml
 *.pem
 *.key
+
+knowledge/papers/*.pdf

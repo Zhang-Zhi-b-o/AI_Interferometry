@@ -96,14 +96,14 @@ class SearchService:
         machine.start(time.monotonic())
         last_log_at = 0.0
         last_decision_key = None
+        last_drop_log_at = 0.0
 
         def watchdog():
+            # 看门狗只负责运行超时；画面缺失、识别异常或串口暂断都不终止
+            # 搜索，等待其自行恢复（串口由 MotionService 自动重连）。
             while not event.wait(0.1):
-                problem = self._ready()
-                if time.monotonic() - self._observation_at > 1.5:
-                    problem = "参与识别的画面已过期"
-                if time.monotonic() >= deadline or problem or not self._motion.connected:
-                    self.stop(problem or ("串口失联" if not self._motion.connected else "达到最大运行时间"))
+                if time.monotonic() >= deadline:
+                    self.stop("达到最大运行时间")
                     return
 
         watcher = threading.Thread(target=watchdog, name="search-watchdog", daemon=True)
@@ -112,65 +112,73 @@ class SearchService:
             if hasattr(self._observe, "reset"):
                 self._observe.reset()
             while not event.is_set():
+                if time.monotonic() >= deadline:
+                    reason = "达到最大运行时间"
+                    break
                 sample = self._frame_provider()
                 if isinstance(sample, tuple):
                     frame, self._observation_at = sample
                 else:
                     frame, self._observation_at = sample, time.monotonic()
                 if frame is None:
-                    reason = "没有可用画面"
-                    break
-                observation = self._observe(frame)
-                with self._lock:
-                    # 图像推理期间可能已急停；迟到结果不得重新启动电机。
-                    if event.is_set():
+                    # 没有画面不终止：保持当前运动状态，等待相机恢复。
+                    now_log = time.monotonic()
+                    if now_log - last_drop_log_at >= 5:
+                        _logger.info("寻中暂无可用画面，保持运行等待恢复")
+                        last_drop_log_at = now_log
+                    if event.wait(interval):
                         break
-                    problem = self._ready()
-                    if time.monotonic() - self._observation_at > 1.5:
-                        problem = "参与识别的画面已过期"
-                    if problem or time.monotonic() >= deadline:
-                        reason = problem or "达到最大运行时间"
-                        break
-                    decision = machine.update(
-                        **observation, frame_width=frame.shape[1],
-                        connected=self._motion.connected, params=params,
-                        safety={"max_run_seconds": max_seconds,
-                                "max_missing_frames": self._settings.get("max_missing_frames", 90)},
-                        now=time.monotonic())
-                    decision_key = (decision.state, decision.direction, decision.gear,
-                                    decision.direction_mapping)
-                    logged_at = time.monotonic()
-                    if (getattr(self._motion, '_controller', None) is not None
-                            and (decision_key != last_decision_key or logged_at-last_log_at >= 2)):
-                        _logger.info('寻中决策: state=%s direction=%s center=%s confidence=%s '
-                                     'zero=%s error=%s mapping=%s score=%s commands=%s',
-                                     decision.state, decision.direction, observation.get('center_x'),
-                                     observation.get('confidence'), observation.get('zero_box_x'),
-                                     decision.error_px, decision.direction_mapping,
-                                     machine.direction_learning_score, decision.commands)
-                        last_log_at, last_decision_key = logged_at, decision_key
-                    for command, value in decision.commands:
-                        if command == "set_speed":
-                            self._motion.set_speed(value)
-                        elif command == "start_forward":
-                            self._motion.forward()
-                        elif command == "start_reverse":
-                            self._motion.reverse()
-                        elif command == "stop":
-                            self._motion.stop()
-                    payload = asdict(decision)
-                    payload.pop("commands")
-                    payload.update(center=observation.get("center_x"),
-                                   confidence=observation.get("confidence", 0.0),
-                                   running=machine.enabled)
-                    self._emit(**payload)
-                    if not machine.enabled:
-                        reason = decision.stopped_reason or decision.message
-                        break
+                    continue
+                try:
+                    observation = self._observe(frame)
+                    with self._lock:
+                        # 图像推理期间可能已急停；迟到结果不得重新启动电机。
+                        if event.is_set():
+                            break
+                        decision = machine.update(
+                            **observation, frame_width=frame.shape[1],
+                            connected=self._motion.connected, params=params,
+                            safety={"max_run_seconds": max_seconds,
+                                    "max_missing_frames": self._settings.get("max_missing_frames", 90)},
+                            now=time.monotonic())
+                        decision_key = (decision.state, decision.direction, decision.gear,
+                                        decision.direction_mapping)
+                        logged_at = time.monotonic()
+                        if (getattr(self._motion, '_controller', None) is not None
+                                and (decision_key != last_decision_key or logged_at-last_log_at >= 2)):
+                            _logger.info('寻中决策: state=%s direction=%s center=%s confidence=%s '
+                                         'zero=%s error=%s mapping=%s score=%s commands=%s',
+                                         decision.state, decision.direction, observation.get('center_x'),
+                                         observation.get('confidence'), observation.get('zero_box_x'),
+                                         decision.error_px, decision.direction_mapping,
+                                         machine.direction_learning_score, decision.commands)
+                            last_log_at, last_decision_key = logged_at, decision_key
+                        for command, value in decision.commands:
+                            if command == "set_speed":
+                                self._motion.set_speed(value)
+                            elif command == "start_forward":
+                                self._motion.forward()
+                            elif command == "start_reverse":
+                                self._motion.reverse()
+                            elif command == "stop":
+                                self._motion.stop()
+                        payload = asdict(decision)
+                        payload.pop("commands")
+                        payload.update(center=observation.get("center_x"),
+                                       confidence=observation.get("confidence", 0.0),
+                                       running=machine.enabled)
+                        self._emit(**payload)
+                        if not machine.enabled:
+                            reason = decision.stopped_reason or decision.message
+                            break
+                except Exception as exc:
+                    # 单帧识别/下发异常只跳过本帧，不终止搜索。
+                    now_log = time.monotonic()
+                    if now_log - last_drop_log_at >= 5:
+                        _logger.warning("寻中单帧异常，已跳过继续运行: %s", exc)
+                        last_drop_log_at = now_log
                 if event.wait(interval):
                     break
-        except Exception as exc:
-            reason = "自动寻中失败：" + str(exc)
         finally:
             with self._lock:
                 event.set()
@@ -178,6 +186,7 @@ class SearchService:
                 self.running = False
                 reason = self._reason or reason
             self._emit(reason=reason, running=False)
+            _logger.info("自动寻中结束：%s", reason)
             if self._on_finish:
                 self._on_finish(reason)
 

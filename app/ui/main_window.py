@@ -165,11 +165,9 @@ class MainWindow(QMainWindow):
         else:
             self.record, self.thickness = RecordService(), ThicknessMapService()
         self.calibration = CalibrationTable()
-        from app.core.config import ROOT
         from app.services.sodium import SodiumService
         self.sodium = self.ctx.sodium = SodiumService(
             camera=self.camera, reading=self.reading, motion=self.motion,
-            model_path=ROOT / "models" / "sodium" / "best.pt",
             busy=lambda: self.demo_mode or self.search.active or self.target.active,
             on_update=bridge.sodium_update.emit, on_detection=bridge.sodium_detection.emit)
         self.media = VideoRecorder(on_status=bridge.message.emit)
@@ -463,10 +461,14 @@ class MainWindow(QMainWindow):
             return
         if self._detect_busy:
             return
-        frame, captured_at = self.camera.latest_sample()
-        if frame is None or captured_at == getattr(self, "_sodium_preview_capture", None):
+        frame, captured_at = getattr(self.camera, "latest_analysis_sample", self.camera.latest_sample)()
+        if frame is None or not 0 <= time.monotonic() - captured_at <= 1.5:
+            page.stop_preview()
+            page.model_status.setText("相机画面过期，请恢复相机后重新开始识别")
+            page.show_preview_result({"observed": "unknown", "modulation": None,
+                                      "reason": "相机画面过期，识别已停止"})
             return
-        if not 0 <= time.monotonic() - captured_at <= 1.5:
+        if captured_at == getattr(self, "_sodium_preview_capture", None):
             return
         self._sodium_preview_capture = captured_at
         self._detect_busy = True
@@ -481,9 +483,7 @@ class MainWindow(QMainWindow):
                 return
             self._apply_detection(result)
 
-            count = len(result.get("boxes_xyxy", []))
-            page.model_status.setText(f"钠灯识别中：检出 {count} 个模糊区域" if count else
-                                     "钠灯识别中：本帧未检出模糊区域，清晰段可能没有框")
+            page.show_preview_result(result)
 
         def failed(exc):
             self._detect_busy = False
@@ -493,7 +493,15 @@ class MainWindow(QMainWindow):
             page.model_status.setText("钠灯识别失败：" + str(exc))
             self._on_message(page.model_status.text())
 
-        self.ctx.run_async(lambda: page.preview_detector.detect(frame, roi=roi),
+        analyzer, sequence = page.preview_detector, page.preview_sequence
+
+        def work():
+            result = analyzer.detect(frame, roi=roi, at=captured_at)
+            result["blur_event"] = sequence.observe(result["observed"] if result["valid"] else "unknown", captured_at)
+            result["blur_count"] = sequence.count
+            return result
+
+        self.ctx.run_async(work,
                            on_done=done, on_error=failed, name="sodium-preview", serial=True)
 
     def _on_sodium_detection(self, payload):
@@ -510,7 +518,7 @@ class MainWindow(QMainWindow):
 
     def _apply_detection(self, result: dict) -> None:
         summary = self.detect.describe(result)
-        box_flag = "sodium_boxes" if any(name in {"end_blur", "middle_blur"}
+        box_flag = "sodium_boxes" if result.get("algorithm", "").startswith("sodium_modulation_") or any(name in {"end_blur", "middle_blur"}
                     for name in result.get("class_names", [])) else "boxes"
         self.video.set_overlay(boxes=result.get("boxes_xyxy", [])
             if self.ctx.overlay_enabled(box_flag) else [],
@@ -525,6 +533,9 @@ class MainWindow(QMainWindow):
     def _on_roi_changed(self, roi) -> None:
         if getattr(self, "sodium", None) is not None:
             self.sodium.stop("画面或ROI已改变，钠灯测量中止")
+        sodium_page = getattr(self, "_pages", {}).get("sodium")
+        if sodium_page is not None:
+            sodium_page.stop_preview()
         self._vision_epoch += 1
         if getattr(self, 'perpendicular', None) is not None:
             self.perpendicular.reset('画面或 ROI 已改变，请重新开始寻找极限')
@@ -625,7 +636,7 @@ class MainWindow(QMainWindow):
             self.video.set_overlay(center_x=state.center_x, center_conf=state.center_conf)
         else:
             self.video.set_overlay(center_x=None, center_conf=None)
-        box_flag = "sodium_boxes" if any(name in {"end_blur", "middle_blur"}
+        box_flag = "sodium_boxes" if any(name.startswith("sodium_") or name in {"end_blur", "middle_blur"}
                     for name in state.detect_names) else "boxes"
         if not self.ctx.overlay_enabled(box_flag):
             self.video.set_overlay(boxes=[])

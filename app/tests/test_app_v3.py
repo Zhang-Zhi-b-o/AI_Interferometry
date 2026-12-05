@@ -142,6 +142,15 @@ def test_search_custom_chunks_and_source_path(tmp_path):
     assert index.search("完全无关单词abcxyz") == []
 
 
+def test_school_content_never_enters_knowledge_index():
+    school = {**REF, "id": "SX-p001-01",
+              "text": "本实验由哈工大物理学院完成，指导教师为张某。参考资料见 hit.edu.cn。"}
+    index = KnowledgeIndex(chunks=[REF, {**REF, "id": "SX-p002-01", "text": "条纹稳定后保存原始画面。"},
+                                  school])
+    assert [chunk["id"] for chunk in index.chunks] == [REF["id"], "SX-p002-01"]
+    assert index.search("条纹对比度", top_k=3)
+
+
 def test_output_guard_and_offline_fallback(monkeypatch):
     assert supported_answer("厚度为 0.1230 mm [S01-p005-01]", [{"thickness_mm": 0.123}], [REF])
     assert not supported_answer("厚度为 999 mm", [{"thickness_mm": 0.123}], [REF])

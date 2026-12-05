@@ -3,7 +3,7 @@ import time
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import numpy as np
 import pytest
@@ -12,107 +12,135 @@ from PySide6.QtWidgets import QApplication
 
 from app.core.config import AppConfig
 from app.core.state import AppState
+from app.engine.vision.sodium_visibility import BlurSequence
 from app.ui.main_window import MainWindow
 from app.ui.pages.sodium import SodiumPage
-from app.engine.vision.annotations import detection_style
 
 
-def test_load_and_preview_do_not_start_measurement_or_motor():
-    app = QApplication.instance() or QApplication([])
+def context():
     class Bridge(QObject):
         sodium_update = Signal(dict)
-    sodium = NS(active=False, running=False, run_id=0, start=Mock(), snapshot=lambda: {})
-    ctx = NS(config=AppConfig(), bridge=Bridge(), sodium=sodium, log=Mock(),
-             camera=NS(is_open=True), state=AppState(),
-             search=NS(active=False), target=NS(active=False), motion=Mock(),
-             run_async=lambda work, on_done, **kwargs: on_done(work()))
+
+    return NS(config=AppConfig(), bridge=Bridge(), log=Mock(),
+              sodium=NS(active=False, running=False, run_id=1, start=Mock(return_value=(True, 'ok')),
+                        resume=Mock(return_value=(True, 'ok')), stop=Mock(), snapshot=lambda: {}),
+              camera=NS(is_open=True), state=AppState(), motion=Mock(), roi=(10, 20, 180, 100),
+              search=NS(active=False), target=NS(active=False), timeline=NS(add=Mock()))
+
+
+def test_recognition_mode_needs_no_model_motor_or_reading():
+    app = QApplication.instance() or QApplication([])
+    ctx = context()
     page = SodiumPage(ctx)
-    detector = NS(load=Mock(return_value=(True, "loaded")),
-                  class_names={0: "end_blur", 1: "middle_blur"}, configure=Mock())
-    page.preview_detector = detector
     try:
-        page._load_model()
-        assert page.preview_ready
-        assert page.recognition_button.isEnabled()
-        assert detector.load.call_args.args[0].as_posix().endswith("models/sodium/best.pt")
-        assert detector.configure.call_args.kwargs["standard_strategy"] is False
-        page._toggle_recognition()
+        assert page.mode.count() == 2
+        assert not hasattr(page, 'load_model_button')
+        assert not page.direction.isEnabled()
+        page.start()
         assert page.preview_enabled
-        assert page.recognition_button.text() == "停止识别"
-        sodium.start.assert_not_called()
+        assert page.stop_button.isEnabled()
+        assert not page.mode.isEnabled()
+        ctx.sodium.start.assert_not_called()
         assert ctx.motion.mock_calls == []
-        page._toggle_recognition()
+        page.stop()
         assert not page.preview_enabled
-        assert detection_style("end_blur", .99, chinese=True, compact=True)[0] == "端部模糊"
-        assert detection_style("middle_blur", .8, chinese=True, compact=True)[0] == "中间模糊"
+        page.mode.setCurrentIndex(1)
+        page.start()
+        assert ctx.sodium.start.call_args.kwargs['roi'] == (10, 20, 190, 120)
+        assert ctx.sodium.start.call_args.kwargs['threshold'] == .05
+        assert ctx.sodium.start.call_args.kwargs['direction'] == 'forward'
+        assert not any('model' in k for k in ctx.sodium.start.call_args.kwargs)
     finally:
         page.shutdown()
         page.close()
         app.processEvents()
 
 
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_preview_uses_roi_and_discards_late_results(cancelled):
-    frame = np.zeros((100, 100, 3), dtype=np.uint8)
-    result = {"boxes_xyxy": [[10, 20, 30, 40]], "class_names": ["end_blur"], "confs": [.9]}
+@pytest.mark.parametrize('problem, expected', [('camera', '打开干涉相机'), ('roi', '框选'), ('busy', '停止自动运动')])
+def test_start_button_explains_blocker_and_refresh_preserves_it(problem, expected):
+    app = QApplication.instance() or QApplication([])
+    ctx = context()
+    if problem == 'camera':
+        ctx.camera.is_open = False
+    elif problem == 'roi':
+        ctx.roi = None
+    else:
+        ctx.search.active = True
+    page = SodiumPage(ctx)
+    try:
+        page.start_button.click()
+        page.refresh()
+        assert expected in page.action_status.text()
+        assert not page.preview_enabled
+        ctx.sodium.start.assert_not_called()
+        assert ctx.motion.mock_calls == []
+    finally:
+        page.shutdown()
+        page.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize('cancelled', [False, True])
+def test_preview_uses_unenhanced_roi_and_discards_late_results(cancelled):
+    frame = np.zeros((200, 300, 3), np.uint8)
+    at = time.monotonic()
+    result = dict(valid=True, observed='clear', modulation=.1, used_bands=3,
+                  boxes_xyxy=[[10, 20, 190, 120]], class_names=['sodium_clear'], confs=[])
     page = NS(preview_enabled=True, preview_generation=1,
-              preview_detector=NS(detect=Mock(return_value=result)), model_status=Mock())
-    ctx = NS(roi=(10, 20, 30, 40), run_async=Mock())
-    window = NS(ctx=ctx, camera=NS(is_open=True, latest_sample=lambda: (frame, time.monotonic())),
+              preview_detector=NS(detect=Mock(return_value=result)), preview_sequence=BlurSequence(),
+              model_status=Mock(), show_preview_result=Mock())
+    ctx = NS(roi=(10, 20, 180, 100), run_async=Mock())
+    window = NS(ctx=ctx, camera=NS(is_open=True, latest_sample=Mock(),
+                                  latest_analysis_sample=lambda: (frame, at)),
                 search=NS(active=False), target=NS(active=False), sodium=NS(active=False),
                 _detect_busy=False, _vision_epoch=1, _apply_detection=Mock(), _on_message=Mock())
     MainWindow._pump_sodium_preview(window, page)
-    work = ctx.run_async.call_args.args[0]
-    returned = work()
-    assert page.preview_detector.detect.call_args.kwargs["roi"] == (10, 20, 30, 40)
+    returned = ctx.run_async.call_args.args[0]()
+    assert page.preview_detector.detect.call_args.kwargs == dict(roi=ctx.roi, at=at)
+    window.camera.latest_sample.assert_not_called()
     if cancelled:
         page.preview_generation += 1
         page.preview_enabled = False
-    ctx.run_async.call_args.kwargs["on_done"](returned)
-    if cancelled:
-        window._apply_detection.assert_not_called()
-    else:
-        window._apply_detection.assert_called_once_with(result)
+    ctx.run_async.call_args.kwargs['on_done'](returned)
+    assert window._apply_detection.call_count == (0 if cancelled else 1)
+    assert page.show_preview_result.call_count == (0 if cancelled else 1)
     assert not window._detect_busy
 
 
-def test_measurement_emits_boxes_in_full_frame_coordinates(tmp_path):
-    import threading
-    from app.services.sodium import SodiumService
-
-    emitted = []
-    service = SodiumService(camera=NS(), reading=NS(), motion=NS(control_lock=threading.RLock()),
-                            model_path=tmp_path / "best.pt", on_detection=emitted.append)
-    service.roi = (100, 200, 300, 400)
-    service.device, service.threshold, service.run_id = "cpu", .75, 7
-    box = NS(cls=np.array([0]), conf=np.array([.9]),
-             xyxy=[NS(cpu=lambda: NS(tolist=lambda: [10, 20, 30, 40]))])
-    model = NS(names={0: "end_blur", 1: "middle_blur"},
-               predict=lambda *a, **k: [NS(boxes=[box])])
-    assert service._classify(model, np.zeros((100, 100, 3)))[0] == "end"
-    assert emitted[0]["result"]["boxes_xyxy"] == [[110, 220, 130, 240]]
-    assert emitted[0]["result"]["class_names"] == ["end_blur"]
+def test_control_detection_ignores_stopped_or_old_runs():
     applied = Mock()
     window = NS(sodium=NS(run_id=7, running=True), _apply_detection=applied)
-    MainWindow._on_sodium_detection(window, emitted[0])
-    applied.assert_called_once_with(emitted[0]["result"])
+    payload = dict(run_id=7, at=time.monotonic(), result={'class_names': ['sodium_blur']})
+    MainWindow._on_sodium_detection(window, payload)
+    applied.assert_called_once_with(payload['result'])
     applied.reset_mock()
     window.sodium.running = False
-    MainWindow._on_sodium_detection(window, emitted[0])
+    MainWindow._on_sodium_detection(window, payload)
     applied.assert_not_called()
 
 
-def test_navigation_keeps_sodium_preview_and_white_results_cannot_overwrite_it():
+def test_repeated_cached_preview_frame_cannot_keep_stale_clear_result():
+    at = time.monotonic()-2
+    page = NS(stop_preview=Mock(), model_status=Mock(), show_preview_result=Mock())
+    window = NS(camera=NS(is_open=True, latest_sample=lambda: (np.zeros((100, 100, 3), np.uint8), at)),
+                search=NS(active=False), target=NS(active=False), _detect_busy=False,
+                _sodium_preview_capture=at)
+    MainWindow._pump_sodium_preview(window, page)
+    page.stop_preview.assert_called_once()
+    assert page.show_preview_result.call_args.args[0]['observed'] == 'unknown'
+
+
+def test_navigation_keeps_preview_and_white_results_cannot_overwrite_it():
     sodium_page = NS(preview_enabled=True, stop_preview=Mock())
     search_page = NS(on_show=Mock(), on_state=Mock())
-    window = NS(_pages={"sodium": sodium_page, "search": search_page}, page_host=Mock(),
+    window = NS(_pages={'sodium': sodium_page, 'search': search_page}, page_host=Mock(),
                 _nav_buttons={}, state=AppState(), sodium=NS(active=False), _apply_detection=Mock())
-    MainWindow._navigate(window, "search")
+    MainWindow._navigate(window, 'search')
     sodium_page.stop_preview.assert_not_called()
-    MainWindow._on_white_detection(window, {"class_names": ["zero_order"]})
+    MainWindow._on_white_detection(window, {'class_names': ['zero_order']})
     window._apply_detection.assert_not_called()
     sodium_page.preview_enabled = False
-    MainWindow._on_white_detection(window, {"class_names": ["zero_order"]})
+    MainWindow._on_white_detection(window, {'class_names': ['zero_order']})
     window._apply_detection.assert_called_once()
 
 
@@ -123,3 +151,29 @@ def test_explicit_white_detection_switches_off_sodium_preview():
     LivePage._toggle_detect(NS(ctx=ctx))
     ctx.stop_sodium_preview.assert_called_once()
     assert ctx.state.detecting
+
+
+def test_paused_ui_records_first_blur_once_and_keeps_continue_direction():
+    app = QApplication.instance() or QApplication([])
+    ctx = context()
+    status = dict(run_id=1, phase='paused', first_mm=1.25,
+                  records=[dict(number=1, label='第一次模糊', reading_mm=1.25)])
+    ctx.sodium.active = ctx.sodium.running = True
+    ctx.sodium.snapshot = lambda: status
+    page = SodiumPage(ctx)
+    try:
+        page.mode.setCurrentIndex(1)
+        assert page.continue_button.isEnabled()
+        assert not page.start_button.isEnabled()
+        assert not page.direction.isEnabled()
+        assert page.first._value.text() == '1.2500'
+        assert page.second._value.text() == '—'
+        page._on_update(status)
+        page._on_update(status)
+        assert ctx.timeline.add.call_count == 1  # each record saved exactly once
+        page.resume()
+        ctx.sodium.resume.assert_called_once()
+    finally:
+        page.shutdown()
+        page.close()
+        app.processEvents()
