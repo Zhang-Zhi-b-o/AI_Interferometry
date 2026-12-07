@@ -105,6 +105,43 @@ def test_status_card_uses_the_shared_thickness_precision():
         bar.close()
 
 
+def test_thickness_decimals_can_be_set_manually():
+    from types import SimpleNamespace
+    from app.core.formatting import get_thickness_decimals, set_thickness_decimals
+    from app.core.state import AppState
+    from app.services.compute import ComputeService
+
+    app = QApplication.instance() or QApplication([])
+    original = get_thickness_decimals()
+    ctx = SimpleNamespace(config=AppConfig(), state=AppState(), compute=ComputeService(),
+                          save_measurement=lambda *args: None, log=lambda _: None)
+    page = ComputePage(ctx)
+    try:
+        assert page.precision.value() == original
+        page.d1.setValue(0)
+        page.d2.setValue(.949)
+        page._calculate()
+        exact = ctx.compute.thickness_mm(0, .949)
+
+        page.precision.setValue(4)
+        assert get_thickness_decimals() == 4
+        assert page.thickness_value.text() == f"{exact:.4f} mm"
+        page._rounds = [{"value_mm": exact, "d1": 0.0, "d2": .949}]
+        page._refresh_rounds()
+        assert page.rounds_table.item(0, 1).text() == f"{exact:.4f}"
+        assert f"厚度 {exact:.4f} mm" in page.stats_label.text()
+
+        page.precision.setValue(0)
+        assert page.thickness_value.text() == f"{exact:.0f} mm"
+
+        assert set_thickness_decimals(99) == 6  # 越界夹到上限
+        assert set_thickness_decimals("x") == 6  # 非法输入保持原值
+    finally:
+        page.precision.setValue(original)
+        page.close()
+        app.processEvents()
+
+
 def test_tool_activity_formats_a_copy_without_rounding_evidence():
     from app.core.formatting import thickness_display_data
     from app.agent.evidence import supported_answer

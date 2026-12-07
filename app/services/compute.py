@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from typing import Sequence
-from app.core.formatting import format_thickness_mm, THICKNESS_DECIMALS
+from app.core.formatting import format_thickness_mm, get_thickness_decimals
 
 from app.engine.measurement import thickness as _thickness
 from app.engine.measurement import uncertainty as _uncertainty
@@ -65,9 +65,10 @@ class ComputeService:
 
     @staticmethod
     def format(value: float | None, uncertainty: float | None = None,
-               digits: int = THICKNESS_DECIMALS) -> str:
+               digits: int | None = None) -> str:
         if value is None:
             return "—"
+        digits = get_thickness_decimals() if digits is None else int(digits)
         if uncertainty is None or uncertainty <= 0:
             return f"{value:.{digits}f} mm"
         return f"{value:.{digits}f} ± {uncertainty:.6g} mm"

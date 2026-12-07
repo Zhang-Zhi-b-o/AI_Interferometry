@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import threading
-from PySide6.QtWidgets import QDoubleSpinBox, QTableWidget, QTableWidgetItem, QWidget
+from PySide6.QtWidgets import QDoubleSpinBox, QSpinBox, QTableWidget, QTableWidgetItem, QWidget
 
 from app.core.state import AppState
-from app.core.formatting import format_thickness_mm
+from app.core.formatting import (
+    MAX_THICKNESS_DECIMALS,
+    MIN_THICKNESS_DECIMALS,
+    format_thickness_mm,
+    get_thickness_decimals,
+    set_thickness_decimals,
+)
 from app.ui.pages.base import Page
 from app.ui.widgets.common import (
     Card,
@@ -26,12 +32,17 @@ class ComputePage(Page):
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(ctx, parent)
         self._rounds: list[dict] = []
+        self._last: dict | None = None
+        self._unc_report: dict | None = None
         self._report_cancel = threading.Event()
         self._build_single()
         self._build_rounds()
         self._build_uncertainty()
         self._build_export()
         self.add_stretch()
+        # 启动时就把配置里的显示精度应用为全局值；之后由「结果小数位」手动改。
+        self.precision.valueChanged.connect(lambda _: self._apply_precision(log=True))
+        self._apply_precision(log=False)
 
     # ------------------------------------------------------------------
     def _build_single(self) -> None:
@@ -43,8 +54,14 @@ class ComputePage(Page):
         self.n_index.setRange(1.0001, 3.0)
         self.n_index.setSingleStep(0.0001)
         self.n_index.setValue(float(self.ctx.config.refractive_index))
+        self.precision = QSpinBox()
+        self.precision.setRange(MIN_THICKNESS_DECIMALS, MAX_THICKNESS_DECIMALS)
+        self.precision.setSuffix(" 位小数")
+        self.precision.setToolTip("厚度显示保留几位小数（0～6）；只影响显示，参与计算与导出的数值不变")
+        self.precision.setValue(int(self.ctx.config.get(
+            "measurement.thickness_decimals", get_thickness_decimals())))
         card.add(form_grid([("读数 d₁ (mm)", self.d1), ("读数 d₂ (mm)", self.d2),
-                            ("折射率 n", self.n_index)], columns=2))
+                            ("折射率 n", self.n_index), ("结果小数位", self.precision)], columns=2))
 
         self.take_d1 = secondary_button("当前读数 → d₁", lambda: self._take("d1"))
         self.take_d2 = secondary_button("当前读数 → d₂", lambda: self._take("d2"))
@@ -116,6 +133,30 @@ class ComputePage(Page):
         (self.d1 if which == "d1" else self.d2).setValue(float(value))
         self.ctx.log(f"已填入 {which} = {value:.3f} mm")
 
+    def _apply_precision(self, *, log: bool) -> None:
+        """「结果小数位」变化后重新渲染所有厚度显示（不重算数值）。"""
+        applied = set_thickness_decimals(self.precision.value())
+        if applied != self.precision.value():  # 越界时把控件夹回来
+            self.precision.blockSignals(True)
+            self.precision.setValue(applied)
+            self.precision.blockSignals(False)
+        self._render_single()
+        if self._rounds:
+            self._refresh_rounds()
+        if self._unc_report is not None:
+            self._render_uncertainty()
+        if log:
+            self.ctx.log(f"厚度显示保留 {applied} 位小数；参与计算的仍是完整数值")
+        self.ctx.state.refresh()  # 顶栏「玻璃片厚度」卡也按新位数重画
+
+    def _render_single(self) -> None:
+        if self._last is None:
+            return
+        self.thickness_value.setText(f"{format_thickness_mm(self._last['thickness'])} mm")
+        self.opd_label.setText(
+            f"读数差 |Δ| = {abs(self._last['d2'] - self._last['d1']):.3f} mm   ·   "
+            f"n = {self._last['refractive_index']:.4f}")
+
     def _calculate(self) -> None:
         d1, d2 = float(self.d1.value()), float(self.d2.value())
         if d1 == d2:
@@ -127,10 +168,9 @@ class ComputePage(Page):
         except Exception as exc:
             self.single_status.set_state("error", f"计算失败：{exc}")
             return
-        self.thickness_value.setText(f"{format_thickness_mm(thickness)} mm")
-        self.opd_label.setText(
-            f"读数差 |Δ| = {abs(d2 - d1):.3f} mm   ·   "
-            f"n = {float(self.n_index.value()):.4f}")
+        self._last = {"d1": d1, "d2": d2, "thickness": thickness,
+                      "refractive_index": float(self.n_index.value())}
+        self._render_single()
         self.single_status.set_state("ok", "计算完成")
         self.ctx.state.update(thickness_mm=thickness)
         self.ctx.save_measurement(d1, d2, thickness)
@@ -185,9 +225,16 @@ class ComputePage(Page):
             self.unc_label.setText("先添加至少一轮厚度数据")
             return
         try:
-            report = self.ctx.compute.uncertainty(values)
+            self._unc_report = self.ctx.compute.uncertainty(values)
         except Exception as exc:
             self.unc_label.setText(f"评定失败：{exc}")
+            return
+        self._render_uncertainty()
+        self.ctx.log("不确定度评定完成")
+
+    def _render_uncertainty(self) -> None:
+        report = self._unc_report
+        if not report:
             return
         lines = [f"平均厚度：{format_thickness_mm(report['thickness_mean_mm'])} mm"]
         if report.get("thickness_std_mm") is not None:
@@ -202,7 +249,6 @@ class ComputePage(Page):
         lines.append(f"包含因子 k：{report['coverage_factor']:.6g}")
         lines.extend(report.get("warnings") or [])
         self.unc_label.setText("\n".join(lines))
-        self.ctx.log("不确定度评定完成")
 
     def _export(self, kind: str) -> None:
         if not self._rounds:

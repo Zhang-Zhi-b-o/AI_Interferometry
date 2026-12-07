@@ -107,6 +107,10 @@ class AppState:
         if touched:
             self.changed.emit(self)
 
+    def refresh(self) -> None:
+        """数值没变、但显示参数（如小数位）变了：让各页面按新参数重画一遍。"""
+        self.changed.emit(self)
+
     def snapshot(self) -> dict[str, Any]:
         """给日志 / 未来智能体用的纯 JSON 快照。"""
         return {

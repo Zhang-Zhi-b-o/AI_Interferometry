@@ -80,6 +80,7 @@ motor:
 
 measurement:
   refractive_index: 1.4586
+  thickness_decimals: 2   # ⑤ 计算页厚度默认保留几位小数（0～6）；界面上「结果小数位」可随时改
   pixel_to_mm_ratio: 0.000444
   wavelength_nm: 589.3
   film_refractive_index: 1.523

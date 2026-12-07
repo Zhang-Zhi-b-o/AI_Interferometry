@@ -160,12 +160,13 @@ class MetricCard(QFrame):
     """指标卡：上小标题，下大号数字 + 单位。"""
 
     def __init__(self, title: str, unit: str = "", parent: QWidget | None = None,
-                 *, decimals: int = 2) -> None:
+                 *, decimals: int | Callable[[], int] = 2) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
         self.setMinimumHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._decimals = int(decimals)
+        # 可以是固定位数，也可以是取值的函数（用户改了显示精度后立刻生效）
+        self._decimals = decimals if callable(decimals) else int(decimals)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(4)
@@ -180,11 +181,14 @@ class MetricCard(QFrame):
         layout.addWidget(self._title)
         layout.addLayout(row)
 
+    def decimals(self) -> int:
+        return int(self._decimals() if callable(self._decimals) else self._decimals)
+
     def set_value(self, value, unit: str | None = None) -> None:
         if value is None or value == "":
             self._value.setText("—")
         elif isinstance(value, float):
-            self._value.setText(f"{value:.{self._decimals}f}")
+            self._value.setText(f"{value:.{self.decimals()}f}")
         else:
             self._value.setText(str(value))
         if unit is not None:
